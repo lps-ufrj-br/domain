@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""
+domain-dns: Command-line tool to manage BIND9 DNS records for lps.ufrj.br
+Supports adding, removing, listing, and validating forward and reverse DNS records.
+Built with Typer and Rich. Supports -h and --help.
+"""
+
+import sys
+import os
+import re
+import datetime
+import subprocess
+from pathlib import Path
+from typing import Optional, List
+import typer
+from rich.console import Console
+from rich.table import Table
+
+app = typer.Typer(
+    help="domain-dns - Manage BIND9 DNS records and zones for LPS / Caloba Cluster.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+    add_completion=False,
+)
+console = Console()
+
+ZONES_DIR = Path("/etc/bind/zones")
+FORWARD_ZONE_FILE = ZONES_DIR / "db.lps.ufrj.br"
+REVERSE_146_FILE = ZONES_DIR / "db.147.164.146"
+REVERSE_10_FILE = ZONES_DIR / "db.1.1.10"
+DOMAIN = "lps.ufrj.br"
+
+
+def check_root():
+    if os.geteuid() != 0:
+        console.print("[bold red]Error:[/bold red] This command must be executed as root (or with sudo).")
+        raise typer.Exit(code=1)
+
+
+def update_soa_serial(content: str) -> str:
+    """Updates the SOA serial number (YYYYMMDDNN) in zone file content."""
+    today = datetime.datetime.now().strftime("%Y%m%d")
+    # Match serial pattern inside SOA: e.g., 2026111000 ; Serial
+    serial_pattern = re.compile(r"(\s+)(\d{10})(\s+;\s*Serial.*)", re.IGNORECASE)
+
+    def replace_serial(match):
+        old_serial = match.group(2)
+        old_date = old_serial[:8]
+        old_rev = int(old_serial[8:])
+
+        if old_date == today:
+            new_rev = old_rev + 1
+        else:
+            new_rev = 0
+        new_serial = f"{today}{new_rev:02d}"
+        return f"{match.group(1)}{new_serial}{match.group(3)}"
+
+    new_content, count = serial_pattern.subn(replace_serial, content, count=1)
+    if count == 0:
+        # Fallback search if comments differ
+        pattern2 = re.compile(r"(\(\s*)(\d{10})", re.IGNORECASE)
+        new_content, _ = pattern2.subn(rf"\g<1>{today}00", content, count=1)
+    return new_content
+
+
+def get_reverse_zone_for_ip(ip: str):
+    """Returns the reverse file and reverse host number for a given IP."""
+    parts = ip.strip().split(".")
+    if len(parts) != 4:
+        return None, None
+    if parts[0] == "146" and parts[1] == "164" and parts[2] == "147":
+        return REVERSE_146_FILE, parts[3]
+    elif parts[0] == "10" and parts[1] == "1" and parts[2] == "1":
+        return REVERSE_10_FILE, parts[3]
+    return None, None
+
+
+@app.command("list")
+def list_records(
+    filter_query: Optional[str] = typer.Option(
+        None, "-f", "--filter", help="Filter records by hostname or IP substring"
+    )
+):
+    """List all registered hosts and their corresponding IP addresses."""
+    if not FORWARD_ZONE_FILE.exists():
+        console.print(f"[bold red]Error:[/bold red] Forward zone file {FORWARD_ZONE_FILE} not found.")
+        raise typer.Exit(code=1)
+
+    table = Table(title="LPS Domain DNS Records (lps.ufrj.br)", show_lines=False)
+    table.add_column("Hostname", style="cyan bold")
+    table.add_column("Type", style="yellow")
+    table.add_column("Destination / IP", style="green")
+
+    with open(FORWARD_ZONE_FILE, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith(";") or line.startswith("$") or line.startswith("@"):
+                continue
+            parts = re.split(r"\s+", line)
+            if len(parts) >= 3 and parts[1].upper() == "IN":
+                record_type = parts[2].upper()
+                if record_type in ("A", "CNAME"):
+                    name = parts[0]
+                    dest = parts[3]
+                    if filter_query:
+                        if filter_query.lower() not in name.lower() and filter_query not in dest:
+                            continue
+                    table.add_row(name, record_type, dest)
+
+    console.print(table)
+
+
+@app.command("check")
+def check_configuration():
+    """Verify BIND9 configuration and zone file syntax."""
+    console.print("[bold blue]Checking BIND9 configuration and zones syntax...[/bold blue]")
+    ok = True
+
+    # 1. named-checkconf
+    res = subprocess.run(["named-checkconf"], capture_output=True, text=True)
+    if res.returncode == 0:
+        console.print("[green]✔[/green] named-checkconf: OK")
+    else:
+        console.print(f"[bold red]✘[/bold red] named-checkconf failed:\n{res.stderr}")
+        ok = False
+
+    # 2. Check forward zone
+    if FORWARD_ZONE_FILE.exists():
+        res = subprocess.run(
+            ["named-checkzone", DOMAIN, str(FORWARD_ZONE_FILE)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            console.print(f"[green]✔[/green] Forward zone ({DOMAIN}): OK")
+        else:
+            console.print(f"[bold red]✘[/bold red] Forward zone error:\n{res.stderr}")
+            ok = False
+
+    # 3. Check reverse zones
+    if REVERSE_146_FILE.exists():
+        res = subprocess.run(
+            ["named-checkzone", "147.164.146.in-addr.arpa", str(REVERSE_146_FILE)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            console.print("[green]✔[/green] Reverse zone (147.164.146.in-addr.arpa): OK")
+        else:
+            console.print(f"[bold red]✘[/bold red] Reverse zone 146 error:\n{res.stderr}")
+            ok = False
+
+    if REVERSE_10_FILE.exists():
+        res = subprocess.run(
+            ["named-checkzone", "1.1.10.in-addr.arpa", str(REVERSE_10_FILE)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            console.print("[green]✔[/green] Reverse zone (1.1.10.in-addr.arpa): OK")
+        else:
+            console.print(f"[bold red]✘[/bold red] Reverse zone 10 error:\n{res.stderr}")
+            ok = False
+
+    if not ok:
+        raise typer.Exit(code=1)
+    console.print("[bold green]All zone checks passed successfully![/bold green]")
+
+
+@app.command("reload")
+def reload_service():
+    """Reload BIND9 daemon without restarting or dropping active connections."""
+    check_root()
+    check_configuration()
+    console.print("[blue]Reloading BIND9 zones via rndc reload...[/blue]")
+    res = subprocess.run(["rndc", "reload"], capture_output=True, text=True)
+    if res.returncode == 0:
+        console.print("[bold green]BIND9 successfully reloaded![/bold green]")
+        console.print(res.stdout.strip())
+    else:
+        # Fallback to systemctl reload bind9
+        res2 = subprocess.run(["systemctl", "reload", "bind9"], capture_output=True, text=True)
+        if res2.returncode == 0:
+            console.print("[bold green]BIND9 reloaded via systemctl![/bold green]")
+        else:
+            console.print(f"[bold red]Failed to reload BIND9:[/bold red]\n{res.stderr or res2.stderr}")
+            raise typer.Exit(code=1)
+
+
+@app.command("add")
+def add_record(
+    hostname: str = typer.Argument(..., help="Hostname (e.g. 'worknode05' or 'gpu01')"),
+    ip: str = typer.Argument(..., help="IPv4 address (e.g. '146.164.147.150')"),
+    cname: Optional[str] = typer.Option(
+        None, "-c", "--cname", help="Optional alias/CNAME pointing to this hostname"
+    ),
+    no_reload: bool = typer.Option(
+        False, "--no-reload", help="Skip automatic BIND reload after updating files"
+    ),
+):
+    """Add a new A record and corresponding PTR reverse record."""
+    check_root()
+    hostname = hostname.lower().strip()
+    ip = ip.strip()
+
+    if not re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", ip):
+        console.print(f"[bold red]Error:[/bold red] Invalid IPv4 address format: {ip}")
+        raise typer.Exit(code=1)
+
+    # 1. Update Forward Zone
+    if not FORWARD_ZONE_FILE.exists():
+        console.print(f"[bold red]Error:[/bold red] Zone file {FORWARD_ZONE_FILE} not found.")
+        raise typer.Exit(code=1)
+
+    with open(FORWARD_ZONE_FILE, "r") as f:
+        forward_content = f.read()
+
+    # Check if host already exists
+    if re.search(rf"^{re.escape(hostname)}\s+IN\s+A\s+", forward_content, re.MULTILINE):
+        console.print(f"[bold yellow]Warning:[/bold yellow] Host '{hostname}' already exists in forward zone. Replacing...")
+        forward_content = re.sub(
+            rf"^{re.escape(hostname)}\s+IN\s+A\s+.*$",
+            f"{hostname:<20} IN A {ip}",
+            forward_content,
+            flags=re.MULTILINE,
+        )
+    else:
+        # Append record
+        new_record = f"\n{hostname:<20} IN A {ip}"
+        if cname:
+            new_record += f"\n{cname:<20} IN CNAME {hostname}"
+        forward_content += new_record
+
+    forward_content = update_soa_serial(forward_content)
+
+    with open(FORWARD_ZONE_FILE, "w") as f:
+        f.write(forward_content)
+    console.print(f"[green]✔[/green] Added forward record: [bold]{hostname}[/bold] -> {ip}")
+
+    # 2. Update Reverse Zone
+    rev_file, rev_octet = get_reverse_zone_for_ip(ip)
+    if rev_file and rev_file.exists():
+        with open(rev_file, "r") as f:
+            rev_content = f.read()
+
+        ptr_record = f"{rev_octet:<5} IN PTR {hostname}.{DOMAIN}."
+        if re.search(rf"^{re.escape(rev_octet)}\s+IN\s+PTR\s+", rev_content, re.MULTILINE):
+            rev_content = re.sub(
+                rf"^{re.escape(rev_octet)}\s+IN\s+PTR\s+.*$",
+                ptr_record,
+                rev_content,
+                flags=re.MULTILINE,
+            )
+        else:
+            rev_content += f"\n{ptr_record}"
+
+        rev_content = update_soa_serial(rev_content)
+        with open(rev_file, "w") as f:
+            f.write(rev_content)
+        console.print(f"[green]✔[/green] Added reverse PTR record in {rev_file.name}: {rev_octet} -> {hostname}.{DOMAIN}.")
+    else:
+        console.print(f"[yellow]Notice:[/yellow] IP {ip} is outside managed reverse zones. Skipping PTR.")
+
+    # 3. Check and reload
+    if not no_reload:
+        check_configuration()
+        reload_service()
+
+
+@app.command("remove")
+def remove_record(
+    hostname: str = typer.Argument(..., help="Hostname to remove"),
+    no_reload: bool = typer.Option(
+        False, "--no-reload", help="Skip automatic BIND reload after updating files"
+    ),
+):
+    """Remove a hostname from the forward zone and its corresponding reverse record."""
+    check_root()
+    hostname = hostname.lower().strip()
+
+    if not FORWARD_ZONE_FILE.exists():
+        console.print(f"[bold red]Error:[/bold red] Zone file {FORWARD_ZONE_FILE} not found.")
+        raise typer.Exit(code=1)
+
+    with open(FORWARD_ZONE_FILE, "r") as f:
+        forward_content = f.read()
+
+    # Find the IP before removing
+    ip_match = re.search(rf"^{re.escape(hostname)}\s+IN\s+A\s+([0-9.]+)", forward_content, re.MULTILINE)
+    target_ip = ip_match.group(1) if ip_match else None
+
+    # Remove forward line
+    forward_content, count = re.subn(
+        rf"^{re.escape(hostname)}\s+IN\s+A\s+.*$\n?",
+        "",
+        forward_content,
+        flags=re.MULTILINE,
+    )
+
+    if count == 0:
+        console.print(f"[bold red]Error:[/bold red] Hostname '{hostname}' was not found in forward zone.")
+        raise typer.Exit(code=1)
+
+    forward_content = update_soa_serial(forward_content)
+    with open(FORWARD_ZONE_FILE, "w") as f:
+        f.write(forward_content)
+    console.print(f"[green]✔[/green] Removed forward record for [bold]{hostname}[/bold]")
+
+    # Remove reverse record if IP was identified
+    if target_ip:
+        rev_file, rev_octet = get_reverse_zone_for_ip(target_ip)
+        if rev_file and rev_file.exists():
+            with open(rev_file, "r") as f:
+                rev_content = f.read()
+            rev_content, rev_count = re.subn(
+                rf"^{re.escape(rev_octet)}\s+IN\s+PTR\s+.*$\n?",
+                "",
+                rev_content,
+                flags=re.MULTILINE,
+            )
+            if rev_count > 0:
+                rev_content = update_soa_serial(rev_content)
+                with open(rev_file, "w") as f:
+                    f.write(rev_content)
+                console.print(f"[green]✔[/green] Removed reverse PTR record for octet {rev_octet}")
+
+    if not no_reload:
+        check_configuration()
+        reload_service()
+
+
+if __name__ == "__main__":
+    app()
