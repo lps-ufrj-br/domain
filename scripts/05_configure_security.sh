@@ -18,10 +18,10 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-# 1. Install domain-dns tool to /usr/local/sbin
-echo "[+] Installing /usr/local/sbin/domain-dns..."
-cp -f "${BASE_DIR}/files/tools/domain-dns" /usr/local/sbin/domain-dns
-chmod 755 /usr/local/sbin/domain-dns
+# 1. Install CLI tools via 06_setup_tools.sh
+if [[ -f "${SCRIPT_DIR}/06_setup_tools.sh" ]]; then
+    bash "${SCRIPT_DIR}/06_setup_tools.sh"
+fi
 
 # 2. Install MOTD welcome banner
 echo "[+] Configuring welcome message banner in /etc/update-motd.d/00-main-message..."

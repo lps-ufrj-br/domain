@@ -10,15 +10,17 @@ ENV_FILE := config.env
 include $(ENV_FILE)
 export
 
-.PHONY: help install configure-env test check reload status clean
+.PHONY: help install configure-env setup-tools resolv test check reload status clean
 
 help:
 	@echo "======================================================================"
 	@echo " LPS Domain DNS Server (BIND9) - Installation & Management"
 	@echo "======================================================================"
 	@echo "Available targets:"
-	@echo "  make install        - Interactively configure and run full setup (01-05)"
+	@echo "  make install        - Interactively configure and run full setup (01-06)"
 	@echo "  make configure-env  - Prompt and generate $(ENV_FILE)"
+	@echo "  make setup-tools    - Deploy/update all CLI tools from files/tools/"
+	@echo "  make resolv         - Write persistent static /etc/resolv.conf"
 	@echo "  make test           - Run full validation test in Debian 13 Docker"
 	@echo "  make check          - Run domain-dns check (named-checkconf / zones)"
 	@echo "  make reload         - Reload BIND9 zones via domain-dns reload"
@@ -59,10 +61,33 @@ install:
 	@bash scripts/03_install_bind.sh
 	@bash scripts/04_configure_zones.sh
 	@bash scripts/05_configure_security.sh
+	@bash scripts/06_setup_tools.sh
 	@echo "======================================================================"
 	@echo "[✔] LPS Domain DNS Server installed successfully!"
 	@echo "Use '/usr/local/sbin/domain-dns --help' to manage records."
 	@echo "======================================================================"
+
+setup-tools:
+	@if [ "$$(id -u)" -ne 0 ]; then \
+		echo "[-] Error: 'make setup-tools' must be run as root (or with sudo)."; \
+		exit 1; \
+	fi
+	@bash scripts/06_setup_tools.sh
+
+resolv:
+	@if [ "$$(id -u)" -ne 0 ]; then \
+		echo "[-] Error: 'make resolv' must be run as root (or with sudo)."; \
+		exit 1; \
+	fi
+	@systemctl stop systemd-resolved systemd-networkd NetworkManager dhcpcd 2>/dev/null || true
+	@systemctl disable systemd-resolved systemd-networkd NetworkManager dhcpcd 2>/dev/null || true
+	@if [ -f /etc/dhcpcd.conf ] && ! grep -q "^nohook resolv.conf" /etc/dhcpcd.conf; then echo "nohook resolv.conf" >> /etc/dhcpcd.conf; fi
+	@chattr -i /etc/resolv.conf 2>/dev/null || true
+	@[ -L /etc/resolv.conf ] && rm -f /etc/resolv.conf || true
+	@printf "search lps.ufrj.br\nnameserver 127.0.0.1\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf
+	@chmod 0644 /etc/resolv.conf
+	@chattr +i /etc/resolv.conf 2>/dev/null || true
+	@echo "[✔] Persistent /etc/resolv.conf configured and locked (chattr +i)."
 
 test:
 	@bash tests/test_in_docker.sh

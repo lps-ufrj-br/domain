@@ -20,6 +20,7 @@ DNS_NETMASK="${DNS_NETMASK:-255.255.255.0}"
 DNS_GATEWAY="${DNS_GATEWAY:-146.164.147.1}"
 DNS_HOSTNAME="${DNS_HOSTNAME:-ns}"
 DOMAIN_NAME="${DOMAIN_NAME:-lps.ufrj.br}"
+ADMIN_USER="${ADMIN_USER:-cluster}"
 
 echo "=========================================================="
 echo " [01] Configuring Network and Kernel Parameters for DNS Node"
@@ -49,6 +50,8 @@ fi
 
 # Configure /etc/network/interfaces
 echo "[+] Writing static network configuration to /etc/network/interfaces..."
+mkdir -p /etc/network/interfaces.d
+rm -f /etc/network/interfaces.d/*
 cat <<EOF > /etc/network/interfaces
 # Network interfaces configuration
 source /etc/network/interfaces.d/*
@@ -65,6 +68,32 @@ iface ${INTERFACE} inet static
     dns-search ${DOMAIN_NAME}
 EOF
 
+# Write persistent /etc/resolv.conf (break any tmpfs symlink & stop DHCP/resolved overwrites)
+echo "[+] Writing persistent /etc/resolv.conf..."
+if [[ ! -f /.dockerenv ]]; then
+    systemctl stop systemd-resolved systemd-networkd NetworkManager dhcpcd 2>/dev/null || true
+    systemctl disable systemd-resolved systemd-networkd NetworkManager dhcpcd 2>/dev/null || true
+    dhclient -r "${INTERFACE}" 2>/dev/null || true
+    killall dhclient dhcpcd 2>/dev/null || true
+    if [[ -f /etc/dhcpcd.conf ]] && ! grep -q "^nohook resolv.conf" /etc/dhcpcd.conf; then
+        echo "nohook resolv.conf" >> /etc/dhcpcd.conf
+    fi
+fi
+chattr -i /etc/resolv.conf 2>/dev/null || true
+if [[ -L /etc/resolv.conf ]]; then
+    rm -f /etc/resolv.conf
+fi
+cat <<EOF > /etc/resolv.conf
+search ${DOMAIN_NAME}
+nameserver 127.0.0.1
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+EOF
+chmod 0644 /etc/resolv.conf
+if [[ ! -f /.dockerenv ]]; then
+    chattr +i /etc/resolv.conf 2>/dev/null || true
+fi
+
 # Kernel parameters for server stability
 echo "[+] Tuning kernel panic parameters in /etc/sysctl.d/99-dns-server.conf..."
 cat <<EOF > /etc/sysctl.d/99-dns-server.conf
@@ -75,4 +104,13 @@ EOF
 
 sysctl --system >/dev/null 2>&1 || true
 
-echo "[✔] Network and kernel settings applied successfully."
+# Passwordless sudo for admin user (allows 'sudo su' without password)
+if id "${ADMIN_USER}" &>/dev/null; then
+    echo "[+] Configuring passwordless sudo for user '${ADMIN_USER}'..."
+    usermod -aG sudo "${ADMIN_USER}" 2>/dev/null || true
+    mkdir -p /etc/sudoers.d
+    echo "${ADMIN_USER} ALL=(ALL:ALL) NOPASSWD: ALL" > "/etc/sudoers.d/${ADMIN_USER}"
+    chmod 0440 "/etc/sudoers.d/${ADMIN_USER}"
+fi
+
+echo "[✔] Network, kernel settings, and passwordless sudo applied successfully."
