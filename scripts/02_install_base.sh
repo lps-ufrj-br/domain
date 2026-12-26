@@ -34,6 +34,7 @@ apt-get install -y --no-install-recommends \
     locales \
     python3 \
     python3-pip \
+    python3-venv \
     python3-typer \
     python3-rich
 

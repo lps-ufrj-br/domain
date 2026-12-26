@@ -1,0 +1,26 @@
+[Unit]
+Description=LPS Domain DNS REST API (BIND9 Control Plane)
+Documentation=https://github.com/lps-ufrj-br/domain
+After=network-online.target named.service bind9.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/lps-domain-api
+EnvironmentFile=-/etc/lps-domain/.env
+ExecStart=/opt/lps-domain-api/.venv/bin/uvicorn app.main:app --host ${DOMAIN_API_BIND} --port ${DOMAIN_API_PORT} --workers 1 --proxy-headers
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+PrivateTmp=true
+ProtectHome=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=lps-domain-api
+
+[Install]
+WantedBy=multi-user.target

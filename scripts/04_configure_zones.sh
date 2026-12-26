@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Script: 04_configure_zones.sh
-# Purpose: Deploy forward and reverse zones and validate syntax with named-checkzone
+# Purpose: Deploy initial forward/reverse zones (NEVER overwrites existing live
+#          zones unless --force is passed) and validate syntax with named-checkzone
 # Target OS: Debian GNU/Linux 13 (Trixie)
 # ==============================================================================
 set -euo pipefail
@@ -9,6 +10,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="${BASE_DIR}/config.env"
+FORCE_OVERWRITE="false"
+
+if [[ "${1:-}" == "--force" ]]; then
+    FORCE_OVERWRITE="true"
+fi
 
 if [[ -f "$ENV_FILE" ]]; then
     # shellcheck disable=SC1090
@@ -29,9 +35,19 @@ fi
 
 mkdir -p "${ZONE_DIR}"
 
-echo "[+] Copying forward and reverse zones into ${ZONE_DIR}..."
-cp -rf "${BASE_DIR}/files/bind/zones/"* "${ZONE_DIR}/"
-chown -R bind:bind "${ZONE_DIR}"
+for src_zone in "${BASE_DIR}/files/bind/zones/"*; do
+    [[ -f "${src_zone}" ]] || continue
+    zname="$(basename "${src_zone}")"
+    dst_zone="${ZONE_DIR}/${zname}"
+    if [[ -f "${dst_zone}" && "${FORCE_OVERWRITE}" != "true" ]]; then
+        echo "[i] Existing live zone detected (${dst_zone}) — preserving intact (pass --force to overwrite)."
+    else
+        echo "[+] Deploying initial zone: ${dst_zone}"
+        cp -f "${src_zone}" "${dst_zone}"
+    fi
+done
+
+chown -R bind:bind "${ZONE_DIR}" 2>/dev/null || true
 chmod 644 "${ZONE_DIR}"/*
 
 echo "[+] Validating global BIND configuration..."

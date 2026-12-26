@@ -27,7 +27,8 @@ echo "      - Remove host          : sudo domain-dns remove <hostname>"
 echo "      - Validate zones       : domain-dns check"
 echo "      - Soft reload BIND9    : sudo domain-dns reload"
 echo ""
-echo "  • Service status           : systemctl status bind9"
+echo "  • REST API Endpoint        : http://146.164.147.2:8082 (/docs on LAN)"
+echo "  • Service status           : systemctl status bind9 lps-domain-api"
 echo "------------------------------------------------------------------------------"
 echo ""
 echo "Current DNS Service Status:"
@@ -38,6 +39,12 @@ elif systemctl is-active --quiet named 2>/dev/null; then
     echo "  [●] Named service is ACTIVE and RUNNING."
 else
     echo "  [○] BIND9 service is INACTIVE or STOPPED."
+fi
+
+if systemctl is-active --quiet lps-domain-api 2>/dev/null; then
+    echo "  [●] Domain REST API (8082) : ACTIVE and RUNNING."
+else
+    echo "  [○] Domain REST API (8082) : INACTIVE or STOPPED."
 fi
 echo ""
 echo "Staff members contact information:"
